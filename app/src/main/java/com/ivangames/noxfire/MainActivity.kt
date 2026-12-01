@@ -30,6 +30,7 @@ class MainActivity : Activity() {
                 mode,
                 { showModes() },
                 { setContentView(ShopScreen(this) { showMenu() }) },
+                { setContentView(SettingsScreen(this) { showMenu() }) },
                 { m -> startLoading(m) }
             )
         )
