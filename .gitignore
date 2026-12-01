@@ -1,0 +1,10 @@
+build/
+.gradle/
+local.properties
+*.iml
+.idea/
+# ключи подписи и секреты никогда не коммитим
+*.keystore
+*.jks
+*.b64
+*base64*.txt
