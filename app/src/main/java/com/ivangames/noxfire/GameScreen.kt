@@ -81,6 +81,7 @@ class GameScreen(
         myTeam = team
         fighters.clear()
         for (t in 0..1) for (i in 0 until perTeam) fighters.add(Fighter(t, t == team && i == 0))
+        for (f in fighters) f.look = Looks.forTeam(f.team, rnd)
         player = fighters.first { it.isPlayer }
         scoreMine = 0
         scoreEnemy = 0
@@ -124,6 +125,12 @@ class GameScreen(
         for (f in fighters) {
             if (f.hitFlash > 0f) f.hitFlash -= dt
             if (f.cd > 0f) f.cd -= dt
+            if (f.flash > 0f) f.flash -= dt
+            if (f.atkT >= 0f) f.atkT = if (f.atkT + dt * 4f >= 1f) -1f else f.atkT + dt * 4f
+            f.moving = f.alive && kotlin.math.abs(f.x - f.lastX) + kotlin.math.abs(f.y - f.lastY) > 0.0005f
+            f.lastX = f.x
+            f.lastY = f.y
+            if (f.moving) f.walk += dt * 9f
             if (f.reload > 0f) {
                 f.reload -= dt
                 if (f.reload <= 0f) reloadDone(f)
@@ -254,6 +261,7 @@ class GameScreen(
             return
         }
         s.setAmmo(s.ammo() - 1)
+        s.flash = 0.06f
         s.cd = Fighter.CD[s.weapon]
         val spread = if (s.isPlayer) 0f else (rnd.nextFloat() - 0.5f) * 0.25f
         val a = s.ang + spread
@@ -283,6 +291,7 @@ class GameScreen(
     /** Нож: ближайший враг перед игроком в пределах 1.6 м, удар убивает с первого раза. */
     private fun melee(s: Fighter) {
         s.cd = Fighter.CD[Fighter.KNIFE]
+        s.atkT = 0f
         var best: Fighter? = null
         var bestD = 1.6f
         for (t in fighters) {
@@ -477,10 +486,21 @@ class GameScreen(
             val py = sy(f.y, h, ppm)
             val r = 0.4f * ppm
             if (f.isPlayer) circle(c, px, py, r + 3 * u, white)
-            circle(c, px, py, r, if (mine) mineCol else enemyCol)
-            line(c, px, py, px + cos(f.ang) * 0.7f * ppm, py + sin(f.ang) * 0.7f * ppm, white, 3 * u)
-            if (f.hitFlash > 0f) circle(c, px, py, r * 0.5f, white)
+            circle(c, px, py, r + 1.5f * u, if (mine) mineCol else enemyCol)
+            val k = r / 13f
+            c.save()
+            c.translate(px, py)
+            c.scale(k, k)
+            Sprites.human(c, f.look, f.ang, f.walk, f.moving, f.atkT, f.flash, spriteWeapon(f), if (f.hitFlash > 0f) 1 else 0)
+            c.restore()
         }
+    }
+
+    /** Номер оружия для спрайта SectorZ: 3 пистолет, 4 автомат, 1 нож. */
+    private fun spriteWeapon(f: Fighter): Int = when (f.weapon) {
+        Fighter.RIFLE -> 4
+        Fighter.PISTOL -> 3
+        else -> 1
     }
 
     private fun sx(x: Float, w: Float, ppm: Float): Float = w / 2f + (x - camX) * ppm

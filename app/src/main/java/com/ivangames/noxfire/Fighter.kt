@@ -21,6 +21,13 @@ class Fighter(val team: Int, val isPlayer: Boolean) {
     var wanderX = 0f
     var wanderY = 0f
     var wanderT = 0f
+    var look: Look = Looks.forTeam(team, kotlin.random.Random.Default)
+    var walk = 0f
+    var moving = false
+    var lastX = 0f
+    var lastY = 0f
+    var flash = 0f
+    var atkT = -1f
 
     fun ammo(): Int = mags[weapon]
     fun setAmmo(v: Int) {
