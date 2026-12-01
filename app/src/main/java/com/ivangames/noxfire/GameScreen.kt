@@ -13,8 +13,10 @@ import kotlin.random.Random
 
 /**
  * Бой сверху. Левый стик — ходьба, правый — прицел и огонь (держать).
- * Фазы: разминка 60 с (один раз в начале матча), закупка 10 с (пока без магазина),
- * бой до конца раунда или 120 с, итог раунда 3 с. Матч до 7 побед (дуэль до 5).
+ * Фазы: разминка 60 с (один раз в начале матча), закупка 10 с, бой до конца раунда
+ * или 120 с, итог раунда 3 с. Матч до 7 побед (дуэль до 5).
+ * Оружие: пистолет есть всегда, автомат покупается в закупке, нож всегда.
+ * Колесо выбора открывается нажатием на название оружия.
  */
 class GameScreen(
     ctx: Context,
@@ -45,6 +47,8 @@ class GameScreen(
     private var lastMs = 0L
     private var camX = 30f
     private var camY = 20f
+    private var wheelOpen = false
+    private var shopOpen = false
 
     private var moveId = -1
     private var moveOx = 0f
@@ -59,8 +63,14 @@ class GameScreen(
 
     private val white = 0xFFFFFFFF.toInt()
     private val grey = 0xFFA9B8D6.toInt()
+    private val gold = 0xFFFFD27A.toInt()
+    private val tileOn = 0xFF2A3A5C.toInt()
+    private val tileOff = 0xFF1A2438.toInt()
+    private val panel = 0xFF1B2538.toInt()
     private val mineCol = 0xFF3B7BD6.toInt()
     private val enemyCol = 0xFFD65050.toInt()
+    private val green = 0xFF3AAA4A.toInt()
+    private val dim = 0xAA000000.toInt()
 
     init {
         // дуэль без выбора команды: сразу в бой
@@ -84,21 +94,28 @@ class GameScreen(
         for (f in fighters) {
             val idx = fighters.filter { it.team == f.team }.indexOf(f)
             val step = if (perTeam > 1) 32f / (perTeam - 1) else 0f
-            f.x = arena.spawnX(f.team) + (rnd.nextFloat() * 2f - 1f) * 0.8f
-            f.y = if (perTeam == 1) 20f else 4f + idx * step
+            f.sx = arena.spawnX(f.team) + (rnd.nextFloat() * 2f - 1f) * 0.8f
+            f.sy = if (perTeam == 1) 20f else 4f + idx * step
+            f.x = f.sx
+            f.y = f.sy
             f.hp = 100f
-            f.ammo = Fighter.MAG
-            f.reserve = Fighter.RESERVE
-            f.reload = 0f
-            f.cd = 0f
             f.ang = if (f.team == 0) 0f else 3.1415927f
+            f.resetLoadout()
         }
     }
 
     private fun enterPhase(p: Phase, dur: Float) {
         phase = p
         phaseT = dur
-        if (p == Phase.LIVE) liveT = 0f
+        if (p == Phase.LIVE) {
+            liveT = 0f
+            shopOpen = false
+            wheelOpen = false
+        }
+        if (p == Phase.BUY) {
+            // боты покупают автомат примерно в половине раундов
+            for (f in fighters) if (!f.isPlayer && rnd.nextBoolean()) f.buyRifle()
+        }
     }
 
     private fun update(dt: Float) {
@@ -114,6 +131,7 @@ class GameScreen(
         }
         phaseT -= dt
         val p = player
+        if (shopOpen && !canShop()) shopOpen = false
         when (phase) {
             Phase.WARM -> {
                 if (p != null) playerMove(p, dt)
@@ -170,6 +188,20 @@ class GameScreen(
         enterPhase(Phase.END, 3f)
     }
 
+    // ---- закупка и оружие ----
+
+    private fun canShop(): Boolean {
+        val p = player ?: return false
+        return p.alive && phase == Phase.BUY && dist(p.x, p.y, p.sx, p.sy) < 2.5f
+    }
+
+    private fun equip(s: Fighter, w: Int) {
+        if (w == Fighter.RIFLE && !s.hasRifle) return
+        if (s.weapon == w) return
+        s.weapon = w
+        s.reload = 0f
+    }
+
     // ---- движение и стрельба ----
 
     private fun tryMove(f: Fighter, nx: Float, ny: Float) {
@@ -197,25 +229,32 @@ class GameScreen(
     }
 
     private fun startReload(s: Fighter) {
-        if (s.reload <= 0f && s.reserve > 0 && s.ammo < Fighter.MAG) s.reload = Fighter.RELOAD
+        if (s.weapon == Fighter.KNIFE) return
+        if (s.reload <= 0f && s.reserve() > 0 && s.ammo() < Fighter.MAG_SIZE[s.weapon]) {
+            s.reload = Fighter.RELOAD[s.weapon]
+        }
     }
 
     private fun reloadDone(s: Fighter) {
-        val take = minOf(Fighter.MAG - s.ammo, s.reserve)
-        s.ammo += take
-        s.reserve -= take
+        val need = Fighter.MAG_SIZE[s.weapon] - s.ammo()
+        val take = minOf(need, s.reserve())
+        s.setAmmo(s.ammo() + take)
+        s.setReserve(s.reserve() - take)
     }
 
     private fun fire(s: Fighter) {
-        if (!s.alive || s.cd > 0f) return
-        if (s.reload > 0f) return
-        if (s.ammo <= 0) {
+        if (!s.alive || s.cd > 0f || s.reload > 0f) return
+        if (phase != Phase.LIVE) return
+        if (s.weapon == Fighter.KNIFE) {
+            melee(s)
+            return
+        }
+        if (s.ammo() <= 0) {
             startReload(s)
             return
         }
-        if (phase != Phase.LIVE) return
-        s.ammo--
-        s.cd = Fighter.CD
+        s.setAmmo(s.ammo() - 1)
+        s.cd = Fighter.CD[s.weapon]
         val spread = if (s.isPlayer) 0f else (rnd.nextFloat() - 0.5f) * 0.25f
         val a = s.ang + spread
         val dx = cos(a)
@@ -235,10 +274,33 @@ class GameScreen(
             }
         }
         hit?.let {
-            it.hp -= Fighter.DMG
+            it.hp -= Fighter.DMG[s.weapon]
             it.hitFlash = 0.2f
         }
         tracers.add(floatArrayOf(s.x + dx * 0.5f, s.y + dy * 0.5f, s.x + dx * hitD, s.y + dy * hitD, 0.1f))
+    }
+
+    /** Нож: ближайший враг перед игроком в пределах 1.6 м, удар убивает с первого раза. */
+    private fun melee(s: Fighter) {
+        s.cd = Fighter.CD[Fighter.KNIFE]
+        var best: Fighter? = null
+        var bestD = 1.6f
+        for (t in fighters) {
+            if (t.team == s.team || !t.alive) continue
+            val d = dist(s.x, s.y, t.x, t.y)
+            if (d < bestD) {
+                val a = atan2(t.y - s.y, t.x - s.x)
+                val diff = atan2(sin(a - s.ang), cos(a - s.ang))
+                if (abs(diff) < 0.7f) {
+                    bestD = d
+                    best = t
+                }
+            }
+        }
+        best?.let {
+            it.hp -= Fighter.DMG[Fighter.KNIFE]
+            it.hitFlash = 0.2f
+        }
     }
 
     private fun dist(ax: Float, ay: Float, bx: Float, by: Float): Float {
@@ -262,7 +324,7 @@ class GameScreen(
         if (tg != null) {
             f.ang = atan2(tg.y - f.y, tg.x - f.x)
             if (bestD > 9f) moveBy(f, cos(f.ang), sin(f.ang), 2.6f * dt)
-            if (f.ammo == 0) startReload(f)
+            if (f.ammo() <= 0) startReload(f)
             if (f.cd <= 0f && f.reload <= 0f) fire(f)
         } else {
             f.wanderT -= dt
@@ -379,16 +441,18 @@ class GameScreen(
         update(dt)
         drawWorld(c, w, h)
         drawHud(c, w, h)
+        if (wheelOpen) drawWheel(c, w, h)
+        if (shopOpen) drawShop(c, w, h)
         postInvalidateOnAnimation()
     }
 
     private fun drawTeamPick(c: Canvas, w: Float, h: Float) {
         box(c, 0f, 0f, w, h, 0xFF141B26.toInt())
         label(c, "${map.uppercase()} · ${mode.title.uppercase()} ${mode.size}", w * 0.05f, h * 0.12f, 34 * u, grey, false, true)
-        button(c, w * 0.84f, h * 0.03f, w * 0.97f, h * 0.15f, "ВЫХОД", 0xFF2A3A5C.toInt(), white, 30 * u) { onExit() }
+        button(c, w * 0.84f, h * 0.03f, w * 0.97f, h * 0.15f, "ВЫХОД", tileOn, white, 30 * u) { onExit() }
         label(c, "ВЫБЕРИ КОМАНДУ", w / 2f, h * 0.35f, 50 * u, white, true, true)
-        button(c, w * 0.2f, h * 0.45f, w * 0.46f, h * 0.65f, "ТЕРРОРИСТЫ", 0xFFB0392E.toInt(), white, 36 * u) { startMatch(0); invalidate() }
-        button(c, w * 0.54f, h * 0.45f, w * 0.8f, h * 0.65f, "СПЕЦНАЗ", 0xFF3B5BA8.toInt(), white, 36 * u) { startMatch(1); invalidate() }
+        button(c, w * 0.2f, h * 0.45f, w * 0.46f, h * 0.65f, "ТЕРРОРИСТЫ", 0xFFB0392E.toInt(), white, 36 * u) { startMatch(0) }
+        button(c, w * 0.54f, h * 0.45f, w * 0.8f, h * 0.65f, "СПЕЦНАЗ", 0xFF3B5BA8.toInt(), white, 36 * u) { startMatch(1) }
     }
 
     private fun drawWorld(c: Canvas, w: Float, h: Float) {
@@ -430,11 +494,11 @@ class GameScreen(
 
         val phaseText = when (phase) {
             Phase.WARM -> "РАЗМИНКА ${phaseT.toInt().coerceAtLeast(0)}"
-            Phase.BUY -> "ЗАКУПКА ${phaseT.toInt().coerceAtLeast(0)}  (скоро)"
+            Phase.BUY -> "ЗАКУПКА ${phaseT.toInt().coerceAtLeast(0)}"
             Phase.LIVE -> "БОЙ ${(120f - liveT).toInt().coerceAtLeast(0)}"
             Phase.END -> resultText
         }
-        label(c, phaseText, w / 2f, h * 0.22f, 34 * u, 0xFFFFD27A.toInt(), true, true)
+        label(c, phaseText, w / 2f, h * 0.22f, 34 * u, gold, true, true)
 
         val p = player
         if (p != null && !p.alive && phase != Phase.END) {
@@ -442,29 +506,97 @@ class GameScreen(
         }
         if (matchOver) {
             label(c, resultText, w / 2f, h * 0.46f, 60 * u, white, true, true)
-            button(c, w * 0.38f, h * 0.55f, w * 0.62f, h * 0.7f, "В МЕНЮ", 0xFF3AAA4A.toInt(), white, 36 * u) { onExit() }
         }
 
-        // стики: фиксированные подсказки, активный стик — ползунок
+        // стики: подсказки и активные ползунки
         val r = h * 0.11f
         outline(c, w * 0.14f - r, h * 0.72f - r, w * 0.14f + r, h * 0.72f + r, grey, r, 3 * u)
         outline(c, w * 0.86f - r, h * 0.72f - r, w * 0.86f + r, h * 0.72f + r, grey, r, 3 * u)
-        if (moveId != -1) {
-            circle(c, moveOx + mdx * r, moveOy + mdy * r, r * 0.35f, white)
-        }
-        if (aimId != -1) {
-            circle(c, aimOx + adx * r, aimOy + ady * r, r * 0.35f, enemyCol)
-        }
+        if (moveId != -1) circle(c, moveOx + mdx * r, moveOy + mdy * r, r * 0.35f, white)
+        if (aimId != -1) circle(c, aimOx + adx * r, aimOy + ady * r, r * 0.35f, enemyCol)
 
-        // патроны, перезарядка, выход
-        val wp = p
-        val ammo = wp?.ammo ?: 0
-        val reserve = wp?.reserve ?: 0
-        label(c, "АВТОМАТ", w * 0.96f, h * 0.5f, 30 * u, 0xFFFFD27A.toInt(), false, true)
-        label(c, "$ammo / $reserve", w * 0.96f, h * 0.56f, 40 * u, white, false, true)
-        button(c, w * 0.8f, h * 0.6f, w * 0.94f, h * 0.7f, "ПЕРЕЗ.", 0xFF2A3A5C.toInt(), white, 28 * u) {
+        // кнопки HUD работают, только когда не открыто колесо или закупка
+        if (wheelOpen || shopOpen) return
+        drawWeaponInfo(c, w, h, p)
+        if (matchOver) button(c, w * 0.38f, h * 0.55f, w * 0.62f, h * 0.7f, "В МЕНЮ", green, white, 36 * u) { onExit() }
+        if (canShop()) {
+            box(c, w * 0.02f, h * 0.5f, w * 0.1f, h * 0.62f, tileOn, 14 * u)
+            iconCart(c, w * 0.06f, h * 0.56f, h * 0.075f, white)
+            tap(w * 0.02f, h * 0.5f, w * 0.1f, h * 0.62f) { shopOpen = true }
+        }
+        button(c, w * 0.8f, h * 0.6f, w * 0.94f, h * 0.7f, "ПЕРЕЗ.", tileOn, white, 28 * u) {
             player?.let { startReload(it) }
         }
-        button(c, w * 0.84f, h * 0.03f, w * 0.97f, h * 0.15f, "ВЫХОД", 0xFF2A3A5C.toInt(), white, 30 * u) { onExit() }
+        button(c, w * 0.84f, h * 0.03f, w * 0.97f, h * 0.15f, "ВЫХОД", tileOn, white, 30 * u) { onExit() }
+    }
+
+    /** Название оружия и патроны справа; нажатие на название открывает колесо. */
+    private fun drawWeaponInfo(c: Canvas, w: Float, h: Float, p: Fighter?) {
+        val wp = p?.weapon ?: Fighter.PISTOL
+        label(c, Fighter.NAMES[wp], w * 0.96f, h * 0.44f, 30 * u, gold, false, true)
+        val ammoText = if (wp == Fighter.KNIFE) "" else "${p?.ammo() ?: 0} / ${p?.reserve() ?: 0}"
+        label(c, ammoText, w * 0.96f, h * 0.5f, 40 * u, white, false, true)
+        tap(w * 0.7f, h * 0.4f, w * 0.97f, h * 0.52f) { wheelOpen = true }
+    }
+
+    /** Колесо выбора: нож слева, автомат снизу, пистолет справа, сверху пусто (гранаты позже). */
+    private fun drawWheel(c: Canvas, w: Float, h: Float) {
+        box(c, 0f, 0f, w, h, dim)
+        val cx = w / 2f
+        val cy = h / 2f
+        val d = h * 0.2f
+        val s = h * 0.16f
+        val p = player
+        cell(c, cx, cy - d, s, "", false, false) { }
+        cell(c, cx - d * 1.6f, cy, s, "НОЖ", p?.weapon == Fighter.KNIFE, true) {
+            p?.let { equip(it, Fighter.KNIFE) }
+            wheelOpen = false
+        }
+        cell(c, cx, cy + d, s, if (p?.hasRifle == true) "АВТОМАТ" else "НЕТ", p?.weapon == Fighter.RIFLE, p?.hasRifle == true) {
+            p?.let { equip(it, Fighter.RIFLE) }
+            wheelOpen = false
+        }
+        cell(c, cx + d * 1.6f, cy, s, "ПИСТОЛЕТ", p?.weapon == Fighter.PISTOL, true) {
+            p?.let { equip(it, Fighter.PISTOL) }
+            wheelOpen = false
+        }
+        tap(0f, 0f, w, h) { wheelOpen = false }
+    }
+
+    private fun cell(c: Canvas, x: Float, y: Float, s: Float, text: String, equipped: Boolean, enabled: Boolean, onTap: () -> Unit) {
+        val x0 = x - s / 2f
+        val y0 = y - s / 2f
+        val x1 = x + s / 2f
+        val y1 = y + s / 2f
+        box(c, x0, y0, x1, y1, if (enabled) tileOn else tileOff, 14 * u)
+        if (equipped) outline(c, x0, y0, x1, y1, gold, 14 * u, 4 * u)
+        if (text.isNotEmpty()) label(c, text, x, y + 10 * u, 26 * u, if (enabled) white else grey, true, true)
+        if (enabled && text.isNotEmpty()) tap(x0, y0, x1, y1, onTap)
+    }
+
+    /** Закупка: автомат за 0 в командном режиме, пистолет и нож есть всегда. */
+    private fun drawShop(c: Canvas, w: Float, h: Float) {
+        box(c, 0f, 0f, w, h, dim)
+        val x0 = w * 0.2f
+        val x1 = w * 0.8f
+        val y0 = h * 0.16f
+        val y1 = h * 0.84f
+        box(c, x0, y0, x1, y1, panel, 24 * u)
+        label(c, "ЗАКУПКА", w / 2f, y0 + h * 0.1f, 44 * u, white, true, true)
+        val p = player
+        val rowY = y0 + h * 0.25f
+        label(c, "АВТОМАТ", x0 + w * 0.04f, rowY, 34 * u, white, false, true)
+        label(c, "бесплатно, один раз в раунд", x0 + w * 0.04f, rowY + h * 0.05f, 24 * u, grey, false)
+        val bought = p?.hasRifle == true
+        button(c, x1 - w * 0.2f, rowY - h * 0.05f, x1 - w * 0.04f, rowY + h * 0.05f,
+            if (bought) "ЕСТЬ" else "КУПИТЬ", if (bought) tileOff else green, white, 30 * u) {
+            if (p != null && !p.hasRifle) p.buyRifle()
+        }
+        label(c, "ПИСТОЛЕТ и НОЖ есть всегда", x0 + w * 0.04f, y0 + h * 0.5f, 28 * u, grey, false)
+        button(c, w * 0.4f, y1 - h * 0.14f, w * 0.6f, y1 - h * 0.03f, "ЗАКРЫТЬ", tileOn, white, 30 * u) {
+            shopOpen = false
+        }
+        tap(x0, y0, x1, y1) { }
+        tap(0f, 0f, w, h) { shopOpen = false }
     }
 }
