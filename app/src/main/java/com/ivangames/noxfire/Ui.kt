@@ -110,15 +110,21 @@ abstract class Screen(ctx: Context) : View(ctx) {
         circle(c, x1 - s * 0.12f, bot + s * 0.3f, s * 0.1f, col)
     }
 
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_UP) {
-            for ((r, act) in taps) {
-                if (r.contains(e.x, e.y)) {
-                    act()
-                    break
-                }
+    /** Есть ли кнопка в точке (x, y). */
+    protected fun isOnTap(x: Float, y: Float): Boolean = taps.any { it.first.contains(x, y) }
+
+    /** Запускает действие кнопки в точке (x, y), если она там есть. */
+    protected fun tapAt(x: Float, y: Float) {
+        for ((r, act) in taps) {
+            if (r.contains(x, y)) {
+                act()
+                break
             }
         }
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (e.actionMasked == MotionEvent.ACTION_UP) tapAt(e.x, e.y)
         return true
     }
 }
